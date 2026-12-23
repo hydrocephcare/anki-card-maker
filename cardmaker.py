@@ -19,7 +19,7 @@ CACHE = HERE / '.cache'
 # ------------------------------------------------------------------ user configuration (settings.json)
 OUTLINE_MIN_UNITS = 40          # smaller files skip the AI topic-splitting call (faster)
 DEFAULT_CONFIG = {'extra_prompt': '', 'extra_tags': '', 'tag_rules': '', 'custom_css': '', 'concept': True, 'cloze': True, 'recall': False,
-                  'density': 'normal', 'turbo': True, 'local_ai': False, 'anki_url': 'http://127.0.0.1:8765', 'auto_start_anki': True, 'open_apkg': True, 'deck_root': 'Year 4::Semester 1'}
+                  'density': 'normal', 'turbo': True, 'local_ai': False, 'theme': 'dark', 'anki_url': 'http://127.0.0.1:8765', 'auto_start_anki': True, 'open_apkg': True, 'deck_root': 'Year 4::Semester 1'}
 CONFIG = dict(DEFAULT_CONFIG)
 
 def load_config():
@@ -977,14 +977,43 @@ class AnkiConnect:
             return False, 'Anki is not open. Open Anki (or press Start Anki), then try again. Without Anki the app saves a file you can import.'
         return False, ('Anki is open but the AnkiConnect add-on is missing or blocked. In Anki: Tools > Add-ons > Get Add-ons, paste 2055492159, '
                        'restart Anki. (Meanwhile the app saves a file you can import.)')
+    @staticmethod
+    def focus_anki():
+        """Bring a running Anki window to the front. True if one was found."""
+        if sys.platform != 'win32': return False
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32; found = []
+        @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+        def cb(h, l):
+            if u.IsWindowVisible(h):
+                n = u.GetWindowTextLengthW(h)
+                if n:
+                    b = ctypes.create_unicode_buffer(n + 1); u.GetWindowTextW(h, b, n + 1)
+                    if b.value.strip().endswith('Anki') and 'Card Maker' not in b.value: found.append(h)
+            return True
+        u.EnumWindows(cb, 0)
+        for h in found[:1]:
+            u.ShowWindow(h, 9); u.SetForegroundWindow(h)
+        return bool(found)
+    @staticmethod
+    def find_anki_exe():
+        exe = AnkiConnect.anki_exe()
+        if exe: return exe
+        for d in (os.path.expandvars(r'%APPDATA%\Microsoft\Windows\Start Menu\Programs'), r'C:\ProgramData\Microsoft\Windows\Start Menu\Programs'):
+            for p in Path(d).rglob('Anki*.lnk') if Path(d).exists() else []: return str(p)
+        return None
     def start(self, log=print, wait=45):
-        """Open Anki if it is installed and closed, then wait until AnkiConnect answers."""
+        """Open Anki (or bring it forward if it is already open), then wait until AnkiConnect answers."""
         if self.ready(): return True
-        exe = self.anki_exe()
-        if exe and sys.platform == 'win32' and not self.anki_running():
+        if sys.platform == 'win32' and self.anki_running():
+            log('Anki is already open: bringing it to the front...'); self.focus_anki()
+        else:
+            exe = self.find_anki_exe()
+            if not exe: log('Anki is not installed here. Download it free from apps.ankiweb.net'); return False
             log('Starting Anki...')
             try: os.startfile(exe)
-            except Exception: return False
+            except Exception as e: log(f'Could not open Anki: {e}'); return False
         t = time.time()
         while time.time() - t < wait:
             if self.ready(): return True

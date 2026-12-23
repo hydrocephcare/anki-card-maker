@@ -1,5 +1,5 @@
 """Anki Card Maker - desktop window. Double-click CardMaker.pyw / AnkiCardMaker.exe to open."""
-import re, json, os, queue, sys, threading
+import re, json, os, queue, sys, threading, webbrowser
 try:                                                   # crisp text on scaled screens: without this Windows stretches the window like a picture
     import ctypes
     try: ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -11,12 +11,30 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 import cardmaker as cm
 import batch
+import sleek
+from sleek import Btn
 import updater
 from version import APP_VERSION
 
 SETTINGS = cm.HERE / 'settings.json'
+KEYLINKS = {
+    'groq': ('Groq', 'Very fast. Generous free plan. Start here.', 'https://console.groq.com/keys'),
+    'gemini': ('Google Gemini', 'Free, large daily allowance.', 'https://aistudio.google.com/app/apikey'),
+    'nvidia': ('NVIDIA', 'Free credits, many models.', 'https://build.nvidia.com/settings/api-keys'),
+    'openrouter': ('OpenRouter', 'One key, many free models.', 'https://openrouter.ai/keys'),
+    'zai': ('Z.ai (GLM)', 'Free flash model.', 'https://z.ai/manage-apikey/apikey-list'),
+}
 TYPES = [('Notes (PDF, PowerPoint, Word, text)', '*.pdf *.pptx *.docx *.txt *.md'), ('All files', '*.*')]
-TEAL, TEAL_D, SIDE, INK, MUTED, BG, CARD, LINE = '#0f6b66', '#0b4f4b', '#10282a', '#1b2b2b', '#6b7a7a', '#f3f6f6', '#ffffff', '#dfe7e7'
+SIDETXT = '#cfe3e1'
+THEMES = {
+    'light': dict(TEAL='#0f6b66', TEAL_D='#0b4f4b', SIDE='#10282a', INK='#1b2b2b', MUTED='#6b7a7a', BG='#f3f6f6', CARD='#ffffff', LINE='#dfe7e7', FIELD='#ffffff',
+                  BTN='#e8eeee', BTN_H='#d5e0e0', CHIP='#e6f1f0', TROUGH='#d5e3e2', LOGBG='#13222b', LOGFG='#d6e2ea', OK='#1e7a4a', BAD='#b0402f', WARN='#b8860b', TEXTBG='#f7fafa'),
+    'dark':  dict(TEAL='#14a590', TEAL_D='#0f8a79', SIDE='#0b1416', INK='#e6edef', MUTED='#8ea3a8', BG='#12181b', CARD='#1b2428', LINE='#2a363b', FIELD='#12181b',
+                  BTN='#27343a', BTN_H='#33444b', CHIP='#223a3d', TROUGH='#2a363b', LOGBG='#0a1013', LOGFG='#cfe0e6', OK='#5fd08f', BAD='#ff8f7f', WARN='#e6b84a', TEXTBG='#12181b'),
+}
+def set_theme(name):
+    globals().update(THEMES.get(name, THEMES['dark'])); globals()['THEME'] = name if name in THEMES else 'dark'
+set_theme('dark')
 FONT = 'Segoe UI'
 K = 1.0            # screen scale, set when the window opens
 
@@ -109,7 +127,7 @@ class App(tk.Tk):
         self.geometry('%dx%d+%d+%d' % (w, h, (self.winfo_screenwidth() - w) // 2, max(10, (self.winfo_screenheight() - h) // 2 - 20))); self.minsize(int(860 * K), int(520 * K)); self.configure(bg=BG)
         self.q = queue.Queue(); self.busy = False
         s = json.loads(SETTINGS.read_text(encoding='utf-8')) if SETTINGS.exists() else {}
-        cm.load_env(); cm.load_config()
+        cm.load_env(); cm.load_config(); set_theme(cm.CONFIG.get('theme', 'dark')); self.theme = tk.StringVar(value=THEME); self.configure(bg=BG)
         self.file = tk.StringVar(); self.deck_mode = tk.StringVar(value='auto'); self.new_name = tk.StringVar()
         self.provider = tk.StringVar(value=s.get('provider', 'auto (use all my keys)')); self.model = tk.StringVar(value=s.get('model', ''))
         self.src_mode = tk.StringVar(value='file'); self.folder = tk.StringVar(); self.text_title = tk.StringVar(); self.run_note = tk.StringVar()
@@ -122,7 +140,7 @@ class App(tk.Tk):
         self.tags_always = tk.StringVar(value=C['extra_tags']); self.anki_url = tk.StringVar(value=C['anki_url'])
         self.auto_start = tk.BooleanVar(value=C['auto_start_anki']); self.open_apkg = tk.BooleanVar(value=C['open_apkg'])
         self._titlebar(); self._style(); self._build(); self.after(150, self._pump)
-        self._refresh_key_hint(); self._check_anki(); self._show('make')
+        self._refresh_key_hint(); self._check_anki(); self._show('make' if any(cm.provider_keys(p) for p in cm.PROVIDERS if p != 'ollama') else 'ai')
 
     # ---------------------------------------------------------------- look
     def _titlebar(self):
@@ -132,13 +150,14 @@ class App(tk.Tk):
             self.update_idletasks(); hwnd = ctypes.windll.user32.GetParent(self.winfo_id()); dwm = ctypes.windll.dwmapi
             def put(attr, val): v = ctypes.c_int(val); dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), 4)
             put(20, 1)                                   # dark mode title bar
-            put(35, 0x002A2810)                          # caption colour (BGR of #10282a)
+            put(35, int(SIDE[5:7] + SIDE[3:5] + SIDE[1:3], 16))   # caption colour = sidebar colour
             put(36, 0x00FFFFFF)                          # caption text colour
         except Exception: pass
 
     def _style(self):
         st = ttk.Style(self); st.theme_use('clam')
-        st.configure('.', background=BG, foreground=INK, font=(FONT, 10))
+        st.configure('.', background=BG, foreground=INK, font=(FONT, 10), fieldbackground=FIELD)
+        self.configure(bg=BG)
         st.configure('TFrame', background=BG)
         st.configure('Card.TFrame', background=CARD)
         st.configure('Card.TLabel', background=CARD, foreground=INK, font=(FONT, 10))
@@ -146,15 +165,24 @@ class App(tk.Tk):
         st.configure('Muted.TLabel', background=CARD, foreground=MUTED, font=(FONT, 9))
         ind = int(17 * K)
         st.configure('Card.TCheckbutton', background=CARD, font=(FONT, 10), indicatorsize=ind, padding=(2, 3)); st.configure('Card.TRadiobutton', background=CARD, font=(FONT, 10), indicatorsize=ind, padding=(2, 3))
-        st.configure('Card.TCheckbutton', indicatorbackground='white', indicatorforeground=TEAL); st.configure('Card.TRadiobutton', indicatorbackground='white', indicatorforeground=TEAL)
+        st.configure('Card.TCheckbutton', indicatorbackground=FIELD, indicatorforeground=TEAL); st.configure('Card.TRadiobutton', indicatorbackground=FIELD, indicatorforeground=TEAL)
         st.map('Card.TCheckbutton', background=[('active', CARD)]); st.map('Card.TRadiobutton', background=[('active', CARD)])
         st.configure('Accent.TButton', background=TEAL, foreground='white', font=(FONT, 12, 'bold'), padding=(28, 11), borderwidth=0)
         st.map('Accent.TButton', background=[('active', TEAL_D), ('disabled', '#9bb')])
-        st.configure('TButton', padding=(12, 6), font=(FONT, 10), background='#e8eeee', borderwidth=0)
-        st.map('TButton', background=[('active', '#d5e0e0')])
-        st.configure('Chip.TButton', padding=(8, 3), font=(FONT, 9), background='#e6f1f0', foreground=TEAL)
-        st.configure('TEntry', padding=6, fieldbackground='white'); st.configure('TCombobox', padding=5)
-        st.configure('Horizontal.TProgressbar', background=TEAL, troughcolor='#d5e3e2', borderwidth=0, thickness=6)
+        st.configure('TButton', padding=(12, 6), font=(FONT, 10), background=BTN, foreground=INK, borderwidth=0)
+        st.map('TButton', background=[('active', BTN_H)])
+        st.configure('Chip.TButton', padding=(8, 3), font=(FONT, 9), background=CHIP, foreground=TEAL)
+        st.configure('TEntry', padding=6, fieldbackground=FIELD, foreground=INK, insertcolor=INK); st.configure('TCombobox', padding=5, fieldbackground=FIELD, foreground=INK, background=BTN, arrowcolor=INK)
+        st.map('TCombobox', fieldbackground=[('readonly', FIELD)], foreground=[('readonly', INK)])
+        self.option_add('*TCombobox*Listbox.background', FIELD); self.option_add('*TCombobox*Listbox.foreground', INK)
+        for w in ('TEntry', 'TCombobox'): st.configure(w, bordercolor=LINE, lightcolor=LINE, darkcolor=LINE)
+        st.configure('TNotebook', background=BG, borderwidth=0, bordercolor=LINE, lightcolor=BG, darkcolor=BG, tabmargins=(0, 0, 0, 0)); st.configure('TNotebook.Tab', padding=(16, 8), font=(FONT, 10), background=BTN, foreground=INK, borderwidth=0, bordercolor=BG, lightcolor=BG, darkcolor=BG)
+        st.map('TNotebook.Tab', background=[('selected', CARD)], foreground=[('selected', TEAL)])
+        st.configure('TScrollbar', background=BTN, troughcolor=BG, bordercolor=BG, arrowcolor=INK, relief='flat')
+        st.configure('Horizontal.TProgressbar', background=TEAL, troughcolor=TROUGH, borderwidth=0, thickness=int(8 * K))
+        try: (None if os.environ.get('NO_SLEEK') else sleek.apply(st, THEMES[THEME], K))
+        except Exception as e: print('sleek skin skipped:', e)
+        st.configure('Card.TCheckbutton', background=CARD, font=(FONT, 10)); st.configure('Card.TRadiobutton', background=CARD, font=(FONT, 10))
 
     def _card(self, parent, title, hint=None):
         f = tk.Frame(parent, bg=CARD, highlightbackground=LINE, highlightthickness=1); f.pack(fill='x', pady=(0, 12))
@@ -164,7 +192,7 @@ class App(tk.Tk):
         return inner
 
     def _text(self, parent, height, value=''):
-        t = tk.Text(parent, height=height, wrap='word', font=(FONT, 10), relief='flat', bg='#f7fafa', highlightbackground=LINE, highlightthickness=1, padx=8, pady=6)
+        t = tk.Text(parent, height=height, wrap='word', font=(FONT, 10), relief='flat', bg=TEXTBG, fg=INK, insertbackground=INK, highlightbackground=LINE, highlightthickness=1, padx=8, pady=6)
         t.insert('1.0', value); return t
 
     # ---------------------------------------------------------------- layout
@@ -174,33 +202,65 @@ class App(tk.Tk):
         tk.Label(side, text='Anki\nCard Maker', bg=SIDE, fg='white', font=(FONT, 17, 'bold'), justify='left').pack(anchor='w', padx=20, pady=(8, 2))
         tk.Label(side, text='notes in, cards out', bg=SIDE, fg='#7fb5b0', font=(FONT, 9)).pack(anchor='w', padx=20, pady=(0, 24))
         self.nav = {}
-        for key, label in (('make', '  Make cards'), ('custom', '  Customize'), ('ai', '  AI and keys'), ('anki', '  Anki connection'), ('upd', '  Updates')):
-            b = tk.Label(side, text=label, bg=SIDE, fg='#cfe3e1', font=(FONT, 11), anchor='w', padx=14, pady=10, cursor='hand2')
+        for key, label in (('make', '  Make cards'), ('ai', '  AI and keys'), ('set', '  Settings')):
+            b = tk.Label(side, text=label, bg=SIDE, fg=SIDETXT, font=(FONT, 11), anchor='w', padx=14, pady=10, cursor='hand2')
             b.pack(fill='x'); b.bind('<Button-1>', lambda e, k=key: self._show(k)); self.nav[key] = b
         self.anki_lbl = tk.Label(side, text='', bg=SIDE, fg='#9be39b', font=(FONT, 9, 'bold'), anchor='w', wraplength=int(180 * K), justify='left')
         self.anki_lbl.pack(side='bottom', anchor='w', padx=20, pady=18)
-        ttk.Button(side, text='How it works', command=lambda: messagebox.showinfo('How it works', HELP)).pack(side='bottom', padx=18, pady=2, fill='x')
+        Btn(side, text='How it works', style='Side.TButton', command=lambda: messagebox.showinfo('How it works', HELP)).pack(side='bottom', padx=18, pady=2, fill='x')
         self.main = ttk.Frame(self, padding=(26, 22)); self.main.pack(side='left', fill='both', expand=True)
         self.pages = {k: ttk.Frame(self.main) for k in self.nav}
-        self._page_make(self.pages['make']); self._page_custom(self.pages['custom']); self._page_ai(self.pages['ai']); self._page_anki(self.pages['anki']); self._page_upd(self.pages['upd'])
+        self._page_make(self.pages['make']); sc = Scroll(self.pages['ai']); sc.pack(fill='both', expand=True); self._page_ai(sc.body); self._page_settings(self.pages['set'])
 
     def _show(self, key):
         for p in self.pages.values(): p.pack_forget()
         self.pages[key].pack(fill='both', expand=True)
-        for k, b in self.nav.items(): b.configure(bg=TEAL if k == key else SIDE, fg='white' if k == key else '#cfe3e1')
-        if key == 'anki': self._anki_page_refresh()
-        if key == 'upd' and not getattr(self, '_upd_checked', False): self._upd_check()
+        for k, b in self.nav.items(): b.configure(bg=TEAL if k == key else SIDE, fg='white' if k == key else SIDETXT)
+
+    # ---- settings (tabs)
+    def _page_settings(self, p):
+        ttk.Label(p, text='Settings', font=(FONT, 18, 'bold')).pack(anchor='w', pady=(0, 8))
+        self.nb = ttk.Notebook(p); self.nb.pack(fill='both', expand=True)
+        tabs = {}
+        for key, label in (('look', 'Appearance'), ('cards', 'Cards and style'), ('anki', 'Anki'), ('upd', 'Updates')):
+            sc = Scroll(self.nb); self.nb.add(sc, text=label); tabs[key] = sc.body
+        self._page_look(tabs['look']); self._page_custom(tabs['cards']); self._page_anki(tabs['anki']); self._page_upd(tabs['upd'])
+        self.nb.bind('<<NotebookTabChanged>>', self._tab_changed)
+
+    def _tab_changed(self, e=None):
+        t = self.nb.tab(self.nb.select(), 'text')
+        if t == 'Anki': self._anki_page_refresh()
+        if t == 'Updates' and not getattr(self, '_upd_checked', False): self._upd_check()
+
+    def _page_look(self, p):
+        c = self._card(p, 'Theme', 'Dark is easier on the eyes at night. The change is instant.')
+        r = ttk.Frame(c, style='Card.TFrame'); r.pack(fill='x')
+        for v, l in (('dark', 'Dark'), ('light', 'Light')): ttk.Radiobutton(r, text=l, variable=self.theme, value=v, style='Card.TRadiobutton', command=self._apply_theme).pack(side='left', padx=(0, 22))
+        c = self._card(p, 'About')
+        ttk.Label(c, text=f'Anki Card Maker {APP_VERSION}', style='Card.TLabel', font=(FONT, 11, 'bold')).pack(anchor='w')
+        ttk.Label(c, text='Turns lecture notes into comprehensive Anki cards. Your keys, settings and cards stay on this computer.', style='Muted.TLabel', wraplength=int(700 * K), justify='left').pack(anchor='w', pady=(2, 8))
+        Btn(c, text='Take the tour (How it works)', command=lambda: messagebox.showinfo('How it works', HELP)).pack(anchor='w')
+
+    def _apply_theme(self):
+        if self.busy: messagebox.showinfo('Theme', 'Change the theme when the cards are finished.'); self.theme.set(THEME); return
+        try: self._save_custom()
+        except Exception: pass
+        cm.CONFIG['theme'] = self.theme.get(); cm.save_config()
+        set_theme(self.theme.get()); cur = next((k for k, pg in self.pages.items() if pg.winfo_ismapped()), 'make')
+        for w in self.winfo_children(): w.destroy()
+        self._titlebar(); self._style(); self._build(); self._refresh_key_hint(); self._check_anki(); self._show('set')
+        self.nb.select(0)
 
     # ---- updates
     def _page_upd(self, p):
-        ttk.Label(p, text='Updates', font=(FONT, 18, 'bold')).pack(anchor='w', pady=(0, 12))
+        
         c = self._card(p, 'Anki Card Maker  ' + APP_VERSION, 'New versions come straight from the developer. Your keys, settings and cards are never touched.')
         self.upd_msg = ttk.Label(c, text='', style='Card.TLabel', wraplength=int(700 * K), justify='left', font=(FONT, 11)); self.upd_msg.pack(anchor='w', pady=(0, 8))
         self.upd_notes = ttk.Label(c, text='', style='Muted.TLabel', wraplength=int(700 * K), justify='left'); self.upd_notes.pack(anchor='w', pady=(0, 8))
         self.upd_bar = ttk.Progressbar(c, mode='determinate', maximum=100)
         r = ttk.Frame(c, style='Card.TFrame'); r.pack(fill='x', pady=(6, 0))
-        ttk.Button(r, text='Check for updates', command=lambda: self._upd_check(True)).pack(side='left')
-        self.upd_go = ttk.Button(r, text='Update now and restart', style='Accent.TButton', command=self._upd_install)
+        Btn(r, text='Check for updates', command=lambda: self._upd_check(True)).pack(side='left')
+        self.upd_go = Btn(r, text='Update now and restart', style='Accent.TButton', command=self._upd_install)
         self._upd_info = None
         self.after(2500, lambda: self._upd_check(False, quiet=True))          # quiet check a moment after start
 
@@ -222,7 +282,7 @@ class App(tk.Tk):
         if info is None:
             if not quiet: self.upd_msg.configure(text='You have the newest version (' + APP_VERSION + ').'); self.upd_notes.configure(text=''); self.upd_go.pack_forget()
             return
-        self.nav['upd'].configure(text='  Updates  \u25cf')
+        self.nav['set'].configure(text='  Settings  \u25cf'); self.tab_upd_dot = True
         self.upd_msg.configure(text=f"Version {info['version']} is ready ({info['size'] / 1e6:.0f} MB). You have {APP_VERSION}.")
         self.upd_notes.configure(text=info['notes'][:600])
         if updater.can_self_update(): self.upd_go.pack(side='left', padx=10)
@@ -260,7 +320,7 @@ class App(tk.Tk):
             ttk.Radiobutton(r, text=l, variable=self.src_mode, value=v, style='Card.TRadiobutton', command=self._mode_changed).pack(side='left', padx=(0, 18))
         self.src_row = ttk.Frame(c1, style='Card.TFrame'); self.src_row.pack(fill='x'); self.src_row.columnconfigure(0, weight=1)
         self.src_entry = ttk.Entry(self.src_row, textvariable=self.file); self.src_entry.grid(row=0, column=0, sticky='ew')
-        ttk.Button(self.src_row, text='Browse...', command=self._browse).grid(row=0, column=1, padx=(8, 0))
+        Btn(self.src_row, text='Browse...', command=self._browse).grid(row=0, column=1, padx=(8, 0))
         self.text_box = ttk.Frame(c1, style='Card.TFrame')
         tr = ttk.Frame(self.text_box, style='Card.TFrame'); tr.pack(fill='x', pady=(0, 4))
         ttk.Label(tr, text='Title', style='Card.TLabel').pack(side='left'); ttk.Entry(tr, textvariable=self.text_title, width=36).pack(side='left', padx=8)
@@ -281,18 +341,18 @@ class App(tk.Tk):
         self.t_note = self._text(c3, 3); self.t_note.pack(fill='x')
         ch = ttk.Frame(c3, style='Card.TFrame'); ch.pack(fill='x', pady=(4, 0))
         for i in ('Make them harder', 'Add mnemonics', 'Focus on management', 'Add Kenyan guideline specifics', 'Short cards, one fact each'):
-            ttk.Button(ch, text=i, style='Chip.TButton', command=lambda t=i: self.t_note.insert('end', ('\n' if self.t_note.get('1.0', 'end').strip() else '') + t + '.')).pack(side='left', padx=(0, 5), pady=2)
+            Btn(ch, text=i, style='Chip.TButton', command=lambda t=i: self.t_note.insert('end', ('\n' if self.t_note.get('1.0', 'end').strip() else '') + t + '.')).pack(side='left', padx=(0, 5), pady=2)
         c4 = self._card(b, '4   While it works and when it is done', 'Start it, go to sleep. It tells you how long it will take.')
         ttk.Checkbutton(c4, text='Keep the computer awake while working (works best on power)', variable=self.keep_awake, style='Card.TCheckbutton').pack(anchor='w')
         ttk.Checkbutton(c4, text='When finished: sync and close Anki', variable=self.sync_close, style='Card.TCheckbutton').pack(anchor='w')
         ttk.Checkbutton(c4, text='When finished: shut down the computer (you get a 90 second warning and can cancel)', variable=self.shutdown, style='Card.TCheckbutton').pack(anchor='w')
         act = ttk.Frame(bottom); act.pack(fill='x', pady=(8, 6))
-        self.go = ttk.Button(act, text='Generate cards', style='Accent.TButton', command=self._start); self.go.pack(side='left')
-        self.stop_btn = ttk.Button(act, text='Stop', command=self._stop); self.stop_btn.pack(side='left', padx=8); self.stop_btn.state(['disabled'])
-        self.cancel_btn = ttk.Button(act, text='Cancel shutdown', command=lambda: (batch.cancel_shutdown(), self._say('Shutdown cancelled.')))
+        self.go = Btn(act, text='Generate cards', style='Bg.Accent.TButton', command=self._start); self.go.pack(side='left')
+        self.stop_btn = Btn(act, text='Stop', style='Bg.TButton', command=self._stop); self.stop_btn.pack(side='left', padx=8); self.stop_btn.state(['disabled'])
+        self.cancel_btn = Btn(act, text='Cancel shutdown', style='Bg.TButton', command=lambda: (batch.cancel_shutdown(), self._say('Shutdown cancelled.')))
         self.status = ttk.Label(act, text='Ready', foreground=MUTED); self.status.pack(side='left', padx=12)
         self.bar = ttk.Progressbar(bottom, mode='indeterminate'); self.bar.pack(fill='x', pady=(0, 6))
-        self.log = tk.Text(bottom, height=7, wrap='word', state='disabled', font=('Consolas', 10), bg='#13222b', fg='#d6e2ea', relief='flat', padx=12, pady=10)
+        self.log = tk.Text(bottom, height=7, wrap='word', state='disabled', font=('Consolas', 10), bg=LOGBG, fg=LOGFG, relief='flat', padx=12, pady=10)
         self.log.pack(fill='x')
         self._mode_changed()
 
@@ -315,7 +375,7 @@ class App(tk.Tk):
         return [], ''
 
     def _mode_str(self):
-        return 'fast' if (self._fast() or (self._auto() and not any(cm.provider_keys(p) for p in cm.PROVIDERS))) else 'ai'
+        return 'fast' if (self._fast() or (self._auto() and not any(cm.provider_keys(p) for p in cm.PROVIDERS if p != 'ollama'))) else 'ai'
 
     def _update_estimate(self):
         try:
@@ -335,13 +395,16 @@ class App(tk.Tk):
 
     # ---- page 2
     def _page_custom(self, p):
-        ttk.Label(p, text='Customize everything', font=(FONT, 18, 'bold')).pack(anchor='w', pady=(0, 12))
+        
         c = self._card(p, 'Your own instructions to the AI', 'Anything you type is added to every request. Tap an idea to add it.')
         self.t_prompt = self._text(c, 3, cm.CONFIG['extra_prompt']); self.t_prompt.pack(fill='x')
         row = ttk.Frame(c, style='Card.TFrame'); row.pack(fill='x', pady=(6, 0))
-        for i in IDEAS[:3]: ttk.Button(row, text=i, style='Chip.TButton', command=lambda t=i: self._add_idea(t)).pack(side='left', padx=(0, 5), pady=2)
+        for i in IDEAS[:3]: Btn(row, text=i, style='Chip.TButton', command=lambda t=i: self._add_idea(t)).pack(side='left', padx=(0, 5), pady=2)
         row = ttk.Frame(c, style='Card.TFrame'); row.pack(fill='x')
-        for i in IDEAS[3:]: ttk.Button(row, text=i, style='Chip.TButton', command=lambda t=i: self._add_idea(t)).pack(side='left', padx=(0, 5), pady=2)
+        for i in IDEAS[3:]: Btn(row, text=i, style='Chip.TButton', command=lambda t=i: self._add_idea(t)).pack(side='left', padx=(0, 5), pady=2)
+        c = self._card(p, 'Load a design or skill file', 'Use a style guide, a Claude-style skill file (.md or .txt) or a .css file. Its design rules are added to the instructions, or its CSS to the card style. Passwords and tokens inside are removed automatically.')
+        r = ttk.Frame(c, style='Card.TFrame'); r.pack(fill='x')
+        Btn(r, text='Load a file...', command=self._load_style).pack(side='left'); self.style_msg = ttk.Label(r, text='', style='Muted.TLabel'); self.style_msg.pack(side='left', padx=10)
         c = self._card(p, 'How many cards, and which kinds')
         r = ttk.Frame(c, style='Card.TFrame'); r.pack(fill='x')
         for v, l in (('few', 'Fewer, denser'), ('normal', 'Normal'), ('many', 'More, smaller')): ttk.Radiobutton(r, text=l, variable=self.density, value=v, style='Card.TRadiobutton').pack(side='left', padx=(0, 16))
@@ -353,11 +416,11 @@ class App(tk.Tk):
         self.t_rules = self._text(c, 2, cm.CONFIG['tag_rules']); self.t_rules.pack(fill='x')
         c = self._card(p, 'Card style (CSS)', 'Tap a preset, or write your own CSS. It is applied to the card design in Anki and in exported files.')
         row = ttk.Frame(c, style='Card.TFrame'); row.pack(fill='x', pady=(0, 6))
-        for n in PRESETS: ttk.Button(row, text=n, style='Chip.TButton', command=lambda k=n: self._add_css(k)).pack(side='left', padx=(0, 5))
+        for n in PRESETS: Btn(row, text=n, style='Chip.TButton', command=lambda k=n: self._add_css(k)).pack(side='left', padx=(0, 5))
         self.t_css = self._text(c, 2, cm.CONFIG['custom_css']); self.t_css.pack(fill='x')
         act = ttk.Frame(p); act.pack(fill='x', pady=4)
-        ttk.Button(act, text='Save', style='Accent.TButton', command=self._save_custom).pack(side='left')
-        ttk.Button(act, text='Reset all to default', command=self._reset_custom).pack(side='left', padx=10)
+        Btn(act, text='Save', style='Bg.Accent.TButton', command=self._save_custom).pack(side='left')
+        Btn(act, text='Reset all to default', style='Bg.TButton', command=self._reset_custom).pack(side='left', padx=10)
         self.cs_msg = ttk.Label(act, text='', foreground=TEAL); self.cs_msg.pack(side='left', padx=8)
 
     # ---- page 3
@@ -368,25 +431,31 @@ class App(tk.Tk):
         cb = ttk.Combobox(r, textvariable=self.provider, values=['auto (use all my keys)', 'fast (no AI, instant)'] + list(cm.PROVIDERS), state='readonly', width=26); cb.pack(side='left')
         cb.bind('<<ComboboxSelected>>', lambda e: (self._refresh_key_hint(), self._save_settings()))
         ttk.Label(r, text='Model (blank = default)', style='Card.TLabel').pack(side='left', padx=(16, 6)); ttk.Entry(r, textvariable=self.model, width=30).pack(side='left')
+        c = self._card(p, 'Get free keys', 'Each takes about a minute. Press Open page, sign in, create a key and copy it, then press Paste and test. More keys means faster work and fewer limits.')
+        for pv, (nm, note, url) in KEYLINKS.items():
+            r = ttk.Frame(c, style='Card.TFrame'); r.pack(fill='x', pady=3)
+            ttk.Label(r, text=nm, style='H.TLabel', width=16).pack(side='left'); ttk.Label(r, text=note, style='Muted.TLabel', width=44).pack(side='left')
+            Btn(r, text='Open page', command=lambda u=url: webbrowser.open(u)).pack(side='left', padx=(0, 6))
+            Btn(r, text='Paste and test', style='Chip.TButton', command=lambda: self._paste_clip()).pack(side='left')
         c = self._card(p, 'Your keys', 'Paste as many as you like, one per line. Gemini, Groq, NVIDIA, OpenRouter and OpenAI keys are recognised by themselves. Keys stay on this computer.')
         self.t_keys = self._text(c, 4); self.t_keys.pack(fill='x')
         r = ttk.Frame(c, style='Card.TFrame'); r.pack(fill='x', pady=(8, 0))
-        ttk.Button(r, text='Add keys', style='Accent.TButton', command=self._save_key).pack(side='left')
-        ttk.Button(r, text='Test every key', command=self._test).pack(side='left', padx=8)
-        ttk.Button(r, text='Remove all keys of the chosen provider', command=self._clear_keys).pack(side='left')
+        Btn(r, text='Add keys', style='Accent.TButton', command=self._save_key).pack(side='left')
+        Btn(r, text='Test every key', command=self._test).pack(side='left', padx=8)
+        Btn(r, text='Remove all keys of the chosen provider', command=self._clear_keys).pack(side='left')
         self.hint = ttk.Label(c, text='', style='Card.TLabel'); self.hint.pack(anchor='w', pady=(8, 0))
-        self.ai_log = tk.Text(p, height=6, wrap='word', state='disabled', font=('Consolas', 10), bg='#13222b', fg='#d6e2ea', relief='flat', padx=12, pady=10)
-        self.ai_log.pack(fill='both', expand=True)
+        self.ai_log = tk.Text(p, height=6, wrap='word', state='disabled', font=('Consolas', 10), bg=LOGBG, fg=LOGFG, relief='flat', padx=12, pady=10)
+        self.ai_log.pack(fill='x', pady=(0, 10))
 
     # ---- page 4
     def _page_anki(self, p):
-        ttk.Label(p, text='Anki connection', font=(FONT, 18, 'bold')).pack(anchor='w', pady=(0, 12))
+        
         c = self._card(p, 'Status')
         self.anki_big = ttk.Label(c, text='', style='Card.TLabel', wraplength=int(720 * K), justify='left', font=(FONT, 11)); self.anki_big.pack(anchor='w')
         r = ttk.Frame(c, style='Card.TFrame'); r.pack(fill='x', pady=(10, 0))
-        ttk.Button(r, text='Check again', style='Accent.TButton', command=self._anki_page_refresh).pack(side='left')
-        ttk.Button(r, text='Start Anki', command=self._start_anki).pack(side='left', padx=8)
-        ttk.Button(r, text='Copy add-on code 2055492159', command=self._copy_code).pack(side='left')
+        Btn(r, text='Check again', style='Accent.TButton', command=self._anki_page_refresh).pack(side='left')
+        Btn(r, text='Start Anki', command=self._start_anki).pack(side='left', padx=8)
+        Btn(r, text='Copy add-on code 2055492159', command=self._copy_code).pack(side='left')
         c = self._card(p, 'How the link works', 'The app talks to Anki through the free AnkiConnect add-on. If Anki or the add-on is missing the app does not fail: it saves a ready .apkg file and opens it, and Anki imports it.')
         for t in ('1.  Install Anki (free) and open it once.', '2.  In Anki: Tools > Add-ons > Get Add-ons > paste 2055492159 > OK, then restart Anki.',
                   '3.  Leave Anki open while you press Generate cards. That is all.'):
@@ -420,6 +489,23 @@ class App(tk.Tk):
         cm.CONFIG.update(extra_prompt=self.t_prompt.get('1.0', 'end').strip(), extra_tags=self.tags_always.get().strip(), tag_rules=self.t_rules.get('1.0', 'end').strip(),
                          custom_css=self.t_css.get('1.0', 'end').strip(), density=self.density.get(), concept=self.l_concept.get(), cloze=self.l_cloze.get(), recall=self.l_recall.get(), local_ai=self.local_ai.get())
         cm.save_config(); self.cs_msg.configure(text='Saved. It is used the next time you press Generate.')
+    def _load_style(self):
+        f = filedialog.askopenfilename(title='Choose a style, skill or CSS file', filetypes=[('Style, skill or CSS', '*.md *.txt *.css'), ('All files', '*.*')])
+        if not f: return
+        try: raw = Path(f).read_text(encoding='utf-8', errors='replace')
+        except Exception as e: return messagebox.showwarning('File', f'Could not read the file: {e}')
+        if f.lower().endswith('.css'):
+            cur = self.t_css.get('1.0', 'end').strip(); self.t_css.delete('1.0', 'end'); self.t_css.insert('1.0', (cur + '\n' if cur else '') + raw[:20000]); n = 0
+            self.style_msg.configure(text='Added to the card style. Press Save.'); return
+        raw = re.sub(r'\A---\n.*?\n---\n', '', raw, flags=re.S)                               # skill front matter
+        lines, n = [], 0
+        for ln in raw.splitlines():
+            if re.search(r'(token|secret|password|api[_-]?key|bearer)\s*[:=]', ln, re.I) or re.search(r'eyJ[A-Za-z0-9_-]{20,}', ln): n += 1; continue
+            lines.append(re.sub(r'\b[A-Za-z0-9_\-]{40,}\b', '[removed]', ln))
+        body = '\n'.join(lines).strip()[:6000]
+        cur = self.t_prompt.get('1.0', 'end').strip(); self.t_prompt.delete('1.0', 'end')
+        self.t_prompt.insert('1.0', (cur + '\n\n' if cur else '') + f'STYLE GUIDE ({Path(f).name}) - follow this design when writing cards:\n' + body)
+        self.style_msg.configure(text=f'Added to your instructions' + (f' ({n} secret line(s) removed)' if n else '') + '. Press Save.')
     def _reset_custom(self):
         if not messagebox.askyesno('Reset', 'Clear your instructions, tags and style?'): return
         for k in ('extra_prompt', 'extra_tags', 'tag_rules', 'custom_css'): cm.CONFIG[k] = ''
@@ -430,12 +516,12 @@ class App(tk.Tk):
         cm.CONFIG.update(anki_url=self.anki_url.get().strip() or cm.DEFAULT_CONFIG['anki_url'], auto_start_anki=self.auto_start.get(), open_apkg=self.open_apkg.get()); cm.save_config()
     def _refresh_key_hint(self):
         if self._fast():
-            self.hint.configure(text='Fast mode needs no key and no internet.', foreground='#2e8b57'); return
+            self.hint.configure(text='Fast mode needs no key and no internet.', foreground=OK); return
         if self._auto():
-            per = {p: len(cm.provider_keys(p)) for p in cm.PROVIDERS}; tot = sum(per.values())
+            per = {p: len(cm.provider_keys(p)) for p in cm.PROVIDERS if p != 'ollama'}; tot = sum(per.values())
             self.hint.configure(text=(', '.join(f'{p}: {n}' for p, n in per.items() if n) + ' key(s): all are used, one after another.') if tot else 'No key yet: paste your keys above. Without keys the app uses fast mode.', foreground='#2e8b57' if tot else '#b8860b'); return
         n = len(cm.provider_keys(self.provider.get()))
-        self.hint.configure(text=f'{n} {self.provider.get()} key(s) saved on this computer; they are used in turn.' if n else 'No key for this provider yet.', foreground='#2e8b57' if n else '#b8860b')
+        self.hint.configure(text=f'{n} {self.provider.get()} key(s) saved on this computer; they are used in turn.' if n else 'No key for this provider yet.', foreground=OK if n else WARN)
     def _check_anki(self):
         ok = cm.AnkiConnect().ready()
         self.anki_lbl.configure(text='● Anki connected' if ok else '● Anki not connected\nA file will be saved', fg='#9be39b' if ok else '#ffb4a8')
@@ -443,7 +529,7 @@ class App(tk.Tk):
     def _anki_page_refresh(self):
         def work():
             ok, msg = cm.AnkiConnect().diagnose()
-            self.after(0, lambda: (self.anki_big.configure(text=('OK   ' if ok else 'Not connected   ') + msg, foreground='#1e7a4a' if ok else '#b0402f'), self._check_anki()))
+            self.after(0, lambda: (self.anki_big.configure(text=('OK   ' if ok else 'Not connected   ') + msg, foreground=OK if ok else BAD), self._check_anki()))
         threading.Thread(target=work, daemon=True).start()
     def _start_anki(self):
         self.anki_big.configure(text='Starting Anki, please wait...', foreground=MUTED)
@@ -474,6 +560,12 @@ class App(tk.Tk):
             env = cm.PROVIDERS[p][1]; save_key(env, ','.join(keys)); os.environ[env] = ','.join(keys)
         self.t_keys.delete('1.0', 'end'); self._refresh_key_hint()
         self._say('Saved on this computer: ' + (', '.join(f'{n} {p}' for p, n in added.items()) or 'nothing new'))
+    def _paste_clip(self):
+        try: txt = self.clipboard_get().strip()
+        except Exception: txt = ''
+        if not txt or len(txt) > 400: return messagebox.showinfo('Paste', 'Copy your key on the website first (select it and press Ctrl+C), then press this button.')
+        if not cm.detect_provider(txt.split()[0] if txt.split() else ''): return messagebox.showinfo('Paste', 'That does not look like an API key. Copy the key itself from the website and try again.')
+        self.t_keys.delete('1.0', 'end'); self.t_keys.insert('1.0', txt); self._save_key(); self._test()
     def _clear_keys(self):
         if self._auto() or self._fast(): return messagebox.showinfo('Keys', 'Choose one provider in the list first, then press this button.')
         if not messagebox.askyesno('Keys', 'Remove every saved key for this provider?'): return
@@ -494,7 +586,7 @@ class App(tk.Tk):
         def work():
             try:
                 self._say('Anki: ' + ('connected' if cm.AnkiConnect().ready() else 'NOT reachable'))
-                names = list(cm.PROVIDERS) if (self._auto() or self._fast()) else [self.provider.get()]
+                names = [p for p in cm.PROVIDERS if p != 'ollama'] if (self._auto() or self._fast()) else [self.provider.get()]
                 found = False
                 for p in names:
                     for i, k in enumerate(cm.provider_keys(p), 1):
