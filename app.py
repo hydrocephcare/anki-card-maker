@@ -1,14 +1,24 @@
 """Anki Card Maker - desktop window. Double-click CardMaker.pyw / AnkiCardMaker.exe to open."""
-import re, json, os, queue, threading, tkinter as tk
+import re, json, os, queue, sys, threading
+try:                                                   # crisp text on scaled screens: without this Windows stretches the window like a picture
+    import ctypes
+    try: ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception: ctypes.windll.user32.SetProcessDPIAware()
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('AnkiCardMaker.App')      # taskbar shows our icon, not Python's
+except Exception: pass
+import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 import cardmaker as cm
 import batch
+import updater
+from version import APP_VERSION
 
 SETTINGS = cm.HERE / 'settings.json'
 TYPES = [('Notes (PDF, PowerPoint, Word, text)', '*.pdf *.pptx *.docx *.txt *.md'), ('All files', '*.*')]
 TEAL, TEAL_D, SIDE, INK, MUTED, BG, CARD, LINE = '#0f6b66', '#0b4f4b', '#10282a', '#1b2b2b', '#6b7a7a', '#f3f6f6', '#ffffff', '#dfe7e7'
 FONT = 'Segoe UI'
+K = 1.0            # screen scale, set when the window opens
 
 PRESETS = {
     'Bigger text': '.card{font-size:28px}.q{font-size:30px}.ans{font-size:28px}',
@@ -90,11 +100,13 @@ class App(tk.Tk):
         self.title('Anki Card Maker')
         try:
             self._logo = tk.PhotoImage(file=str(cm.RES / 'assets' / 'logo_256.png')); self.iconphoto(True, self._logo)
-            self._logo_s = tk.PhotoImage(file=str(cm.RES / 'assets' / 'logo_64.png'))
+            self._logo_s = tk.PhotoImage(file=str(cm.RES / 'assets' / 'logo_96.png'))
         except Exception:
             self._logo_s = None
-        sc = max(1.0, self.winfo_fpixels('1i') / 96)
-        self.geometry('%dx%d' % (min(1080, int((self.winfo_screenwidth() - 60) / sc)), min(740, int((self.winfo_screenheight() - 130) / sc)))); self.minsize(820, 480); self.configure(bg=BG)
+        global K
+        K = max(1.0, self.winfo_fpixels('1i') / 96); self.tk.call('tk', 'scaling', K * 96 / 72)
+        w, h = min(int(1180 * K), self.winfo_screenwidth() - 80), min(int(800 * K), self.winfo_screenheight() - 110)
+        self.geometry('%dx%d+%d+%d' % (w, h, (self.winfo_screenwidth() - w) // 2, max(10, (self.winfo_screenheight() - h) // 2 - 20))); self.minsize(int(860 * K), int(520 * K)); self.configure(bg=BG)
         self.q = queue.Queue(); self.busy = False
         s = json.loads(SETTINGS.read_text(encoding='utf-8')) if SETTINGS.exists() else {}
         cm.load_env(); cm.load_config()
@@ -109,10 +121,21 @@ class App(tk.Tk):
         self.l_concept = tk.BooleanVar(value=C['concept']); self.l_cloze = tk.BooleanVar(value=C['cloze']); self.l_recall = tk.BooleanVar(value=C['recall'])
         self.tags_always = tk.StringVar(value=C['extra_tags']); self.anki_url = tk.StringVar(value=C['anki_url'])
         self.auto_start = tk.BooleanVar(value=C['auto_start_anki']); self.open_apkg = tk.BooleanVar(value=C['open_apkg'])
-        self._style(); self._build(); self.after(150, self._pump)
+        self._titlebar(); self._style(); self._build(); self.after(150, self._pump)
         self._refresh_key_hint(); self._check_anki(); self._show('make')
 
     # ---------------------------------------------------------------- look
+    def _titlebar(self):
+        """Windows 11: title bar in the app's dark colour with white text, instead of a plain white strip."""
+        try:
+            import ctypes
+            self.update_idletasks(); hwnd = ctypes.windll.user32.GetParent(self.winfo_id()); dwm = ctypes.windll.dwmapi
+            def put(attr, val): v = ctypes.c_int(val); dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), 4)
+            put(20, 1)                                   # dark mode title bar
+            put(35, 0x002A2810)                          # caption colour (BGR of #10282a)
+            put(36, 0x00FFFFFF)                          # caption text colour
+        except Exception: pass
+
     def _style(self):
         st = ttk.Style(self); st.theme_use('clam')
         st.configure('.', background=BG, foreground=INK, font=(FONT, 10))
@@ -121,7 +144,9 @@ class App(tk.Tk):
         st.configure('Card.TLabel', background=CARD, foreground=INK, font=(FONT, 10))
         st.configure('H.TLabel', background=CARD, foreground=INK, font=(FONT, 12, 'bold'))
         st.configure('Muted.TLabel', background=CARD, foreground=MUTED, font=(FONT, 9))
-        st.configure('Card.TCheckbutton', background=CARD, font=(FONT, 10)); st.configure('Card.TRadiobutton', background=CARD, font=(FONT, 10))
+        ind = int(17 * K)
+        st.configure('Card.TCheckbutton', background=CARD, font=(FONT, 10), indicatorsize=ind, padding=(2, 3)); st.configure('Card.TRadiobutton', background=CARD, font=(FONT, 10), indicatorsize=ind, padding=(2, 3))
+        st.configure('Card.TCheckbutton', indicatorbackground='white', indicatorforeground=TEAL); st.configure('Card.TRadiobutton', indicatorbackground='white', indicatorforeground=TEAL)
         st.map('Card.TCheckbutton', background=[('active', CARD)]); st.map('Card.TRadiobutton', background=[('active', CARD)])
         st.configure('Accent.TButton', background=TEAL, foreground='white', font=(FONT, 12, 'bold'), padding=(28, 11), borderwidth=0)
         st.map('Accent.TButton', background=[('active', TEAL_D), ('disabled', '#9bb')])
@@ -135,7 +160,7 @@ class App(tk.Tk):
         f = tk.Frame(parent, bg=CARD, highlightbackground=LINE, highlightthickness=1); f.pack(fill='x', pady=(0, 12))
         inner = ttk.Frame(f, style='Card.TFrame', padding=(18, 14)); inner.pack(fill='x')
         ttk.Label(inner, text=title, style='H.TLabel').pack(anchor='w')
-        if hint: ttk.Label(inner, text=hint, style='Muted.TLabel', wraplength=720, justify='left').pack(anchor='w', pady=(1, 8))
+        if hint: ttk.Label(inner, text=hint, style='Muted.TLabel', wraplength=int(720 * K), justify='left').pack(anchor='w', pady=(1, 8))
         return inner
 
     def _text(self, parent, height, value=''):
@@ -144,26 +169,85 @@ class App(tk.Tk):
 
     # ---------------------------------------------------------------- layout
     def _build(self):
-        side = tk.Frame(self, bg=SIDE, width=210); side.pack(side='left', fill='y'); side.pack_propagate(False)
+        side = tk.Frame(self, bg=SIDE, width=int(220 * K)); side.pack(side='left', fill='y'); side.pack_propagate(False)
         if self._logo_s: tk.Label(side, image=self._logo_s, bg=SIDE).pack(anchor='w', padx=20, pady=(20, 0))
         tk.Label(side, text='Anki\nCard Maker', bg=SIDE, fg='white', font=(FONT, 17, 'bold'), justify='left').pack(anchor='w', padx=20, pady=(8, 2))
         tk.Label(side, text='notes in, cards out', bg=SIDE, fg='#7fb5b0', font=(FONT, 9)).pack(anchor='w', padx=20, pady=(0, 24))
         self.nav = {}
-        for key, label in (('make', '  Make cards'), ('custom', '  Customize'), ('ai', '  AI and keys'), ('anki', '  Anki connection')):
+        for key, label in (('make', '  Make cards'), ('custom', '  Customize'), ('ai', '  AI and keys'), ('anki', '  Anki connection'), ('upd', '  Updates')):
             b = tk.Label(side, text=label, bg=SIDE, fg='#cfe3e1', font=(FONT, 11), anchor='w', padx=14, pady=10, cursor='hand2')
             b.pack(fill='x'); b.bind('<Button-1>', lambda e, k=key: self._show(k)); self.nav[key] = b
-        self.anki_lbl = tk.Label(side, text='', bg=SIDE, fg='#9be39b', font=(FONT, 9, 'bold'), anchor='w', wraplength=180, justify='left')
+        self.anki_lbl = tk.Label(side, text='', bg=SIDE, fg='#9be39b', font=(FONT, 9, 'bold'), anchor='w', wraplength=int(180 * K), justify='left')
         self.anki_lbl.pack(side='bottom', anchor='w', padx=20, pady=18)
         ttk.Button(side, text='How it works', command=lambda: messagebox.showinfo('How it works', HELP)).pack(side='bottom', padx=18, pady=2, fill='x')
         self.main = ttk.Frame(self, padding=(26, 22)); self.main.pack(side='left', fill='both', expand=True)
         self.pages = {k: ttk.Frame(self.main) for k in self.nav}
-        self._page_make(self.pages['make']); self._page_custom(self.pages['custom']); self._page_ai(self.pages['ai']); self._page_anki(self.pages['anki'])
+        self._page_make(self.pages['make']); self._page_custom(self.pages['custom']); self._page_ai(self.pages['ai']); self._page_anki(self.pages['anki']); self._page_upd(self.pages['upd'])
 
     def _show(self, key):
         for p in self.pages.values(): p.pack_forget()
         self.pages[key].pack(fill='both', expand=True)
         for k, b in self.nav.items(): b.configure(bg=TEAL if k == key else SIDE, fg='white' if k == key else '#cfe3e1')
         if key == 'anki': self._anki_page_refresh()
+        if key == 'upd' and not getattr(self, '_upd_checked', False): self._upd_check()
+
+    # ---- updates
+    def _page_upd(self, p):
+        ttk.Label(p, text='Updates', font=(FONT, 18, 'bold')).pack(anchor='w', pady=(0, 12))
+        c = self._card(p, 'Anki Card Maker  ' + APP_VERSION, 'New versions come straight from the developer. Your keys, settings and cards are never touched.')
+        self.upd_msg = ttk.Label(c, text='', style='Card.TLabel', wraplength=int(700 * K), justify='left', font=(FONT, 11)); self.upd_msg.pack(anchor='w', pady=(0, 8))
+        self.upd_notes = ttk.Label(c, text='', style='Muted.TLabel', wraplength=int(700 * K), justify='left'); self.upd_notes.pack(anchor='w', pady=(0, 8))
+        self.upd_bar = ttk.Progressbar(c, mode='determinate', maximum=100)
+        r = ttk.Frame(c, style='Card.TFrame'); r.pack(fill='x', pady=(6, 0))
+        ttk.Button(r, text='Check for updates', command=lambda: self._upd_check(True)).pack(side='left')
+        self.upd_go = ttk.Button(r, text='Update now and restart', style='Accent.TButton', command=self._upd_install)
+        self._upd_info = None
+        self.after(2500, lambda: self._upd_check(False, quiet=True))          # quiet check a moment after start
+
+    def _upd_check(self, manual=False, quiet=False):
+        self._upd_checked = True
+        if not quiet: self.upd_msg.configure(text='Checking for updates...')
+        def work():
+            try: info = updater.check()
+            except Exception as e: info, err = None, e
+            else: err = None
+            self.after(0, lambda: self._upd_show(info, err, quiet))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _upd_show(self, info, err, quiet):
+        self._upd_info = info
+        if err is not None:
+            if not quiet: self.upd_msg.configure(text='Could not reach the update server. Check your internet and try again.')
+            return
+        if info is None:
+            if not quiet: self.upd_msg.configure(text='You have the newest version (' + APP_VERSION + ').'); self.upd_notes.configure(text=''); self.upd_go.pack_forget()
+            return
+        self.nav['upd'].configure(text='  Updates  \u25cf')
+        self.upd_msg.configure(text=f"Version {info['version']} is ready ({info['size'] / 1e6:.0f} MB). You have {APP_VERSION}.")
+        self.upd_notes.configure(text=info['notes'][:600])
+        if updater.can_self_update(): self.upd_go.pack(side='left', padx=10)
+        else: self.upd_notes.configure(text='(Running from source: update with git pull.)  ' + info['notes'][:400])
+
+    def _upd_install(self):
+        info = self._upd_info
+        if not info: return
+        if self.busy and not messagebox.askyesno('Update', 'Cards are being made. Update anyway? The work in progress will stop.'): return
+        self.upd_go.state(['disabled']); self.upd_bar.pack(fill='x', pady=(8, 0)); self.upd_msg.configure(text='Downloading the update...')
+        def work():
+            try:
+                import tempfile
+                z = Path(tempfile.gettempdir()) / 'AnkiCardMaker-update.zip'
+                updater.download(info['url'], z, lambda g, t: self.after(0, lambda: self.upd_bar.configure(value=(g * 100 / t) if t else 0)))
+                self.after(0, lambda: self.upd_msg.configure(text='Installing...'))
+                src = updater.stage(z)
+                self.after(0, lambda: self.upd_msg.configure(text='Restarting...'))
+                try: cm.ollama_stop()
+                except Exception: pass
+                updater.apply_and_restart(src)
+                self.after(600, self.destroy)
+            except Exception as e:
+                self.after(0, lambda: (self.upd_msg.configure(text='The update failed: ' + str(e)[:120] + '. Your current version still works.'), self.upd_go.state(['!disabled'])))
+        threading.Thread(target=work, daemon=True).start()
 
     # ---- page 1
     def _page_make(self, p):
@@ -180,7 +264,7 @@ class App(tk.Tk):
         self.text_box = ttk.Frame(c1, style='Card.TFrame')
         tr = ttk.Frame(self.text_box, style='Card.TFrame'); tr.pack(fill='x', pady=(0, 4))
         ttk.Label(tr, text='Title', style='Card.TLabel').pack(side='left'); ttk.Entry(tr, textvariable=self.text_title, width=36).pack(side='left', padx=8)
-        ttk.Label(tr, text='Use this when a file is huge or its text will not scan: copy the text from anywhere and paste it here. No scanning, so it is fast.', style='Muted.TLabel', wraplength=420).pack(side='left')
+        ttk.Label(tr, text='Use this when a file is huge or its text will not scan: copy the text from anywhere and paste it here. No scanning, so it is fast.', style='Muted.TLabel', wraplength=int(420 * K)).pack(side='left')
         self.t_paste = self._text(self.text_box, 6); self.t_paste.pack(fill='x'); self.t_paste.bind('<KeyRelease>', lambda e: self._update_estimate())
         self.est = ttk.Label(c1, text='', style='Muted.TLabel'); self.est.pack(anchor='w', pady=(6, 0))
         c2 = self._card(b, '2   Deck', 'The app files the cards in the right unit deck by itself.')
@@ -298,7 +382,7 @@ class App(tk.Tk):
     def _page_anki(self, p):
         ttk.Label(p, text='Anki connection', font=(FONT, 18, 'bold')).pack(anchor='w', pady=(0, 12))
         c = self._card(p, 'Status')
-        self.anki_big = ttk.Label(c, text='', style='Card.TLabel', wraplength=720, justify='left', font=(FONT, 11)); self.anki_big.pack(anchor='w')
+        self.anki_big = ttk.Label(c, text='', style='Card.TLabel', wraplength=int(720 * K), justify='left', font=(FONT, 11)); self.anki_big.pack(anchor='w')
         r = ttk.Frame(c, style='Card.TFrame'); r.pack(fill='x', pady=(10, 0))
         ttk.Button(r, text='Check again', style='Accent.TButton', command=self._anki_page_refresh).pack(side='left')
         ttk.Button(r, text='Start Anki', command=self._start_anki).pack(side='left', padx=8)
