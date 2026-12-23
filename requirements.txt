@@ -1,0 +1,4 @@
+pymupdf
+python-pptx
+python-docx
+genanki

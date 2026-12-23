@@ -1,0 +1,10 @@
+.env
+.cache/
+*.cards.json
+*.apkg
+__pycache__/
+output/
+pasted/
+settings.json
+dist/
+pyi_work/
